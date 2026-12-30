@@ -225,10 +225,10 @@
 
   // 黏土手感：形状匹配 + 塑性形变 + 固定在托盘中心（按下去别处鼓起来，松手不回弹）
   const CLAY_FEEL = { kShape: 320, damp: 60, vol: 0.2, spread: 0.2, plastic: 12, yield: 0.035, cap: 0.6, gravity: 2, fixed: true };
-  // 手势：单指沿表面法线往里戳，按得越久陷得越深
-  const POKE = { r: 0.17, maxDepth: 0.95, floor: 0.08, rate: 9 };
+  // 手势：单指沿表面法线往里戳，按得越久陷得越深（指尖做大一点，像拇指按出来的宽软坑，不是针扎）
+  const POKE = { r: 0.46, maxDepth: 0.34, floor: 0.08, rate: 6 };
   // 蜡壳：Voronoi 碎片总数 / 大板数 / 裂纹与碎裂阈值（底下黏土变形量）
-  const WAX = { n: 0, max: 320, plates: 32, crackAt: 0.065, shatterAt: 0.15 };
+  const WAX = { n: 0, max: 380, plates: 36, crackAt: 0.045, shatterAt: 0.09 };
 
   /* ═════════════ 2. 外形与软体网格 ═════════════ */
   function icosphere(level) {
@@ -580,7 +580,7 @@
     const S = 512, cv = document.createElement('canvas');
     cv.width = cv.height = S;
     const g = cv.getContext('2d');
-    g.fillStyle = '#ff86a1';
+    g.fillStyle = '#ff7c9c';
     g.fillRect(0, 0, S, S);
     let seed = 5;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -655,8 +655,8 @@
      碎片分两级：约 32 块大板，每块大板里再分小碎片（共 320 块）。
      · 完好：蜡片每个顶点跟着正下方的黏土走，整层壳连续；受力处的碎片边缘先浮出细裂纹；
      · 裂开：整块大板作为一个刚体跟着黏土平移、倾斜；
-     · 碎了：小碎片从壳上脱落，变成自由刚体——先飞出去、转着掉到桌面，再停住。 */
-  const WAX_SEG = { t: 0.042, sink: 0.02, rings: 3, seg: 0.08 };
+     · 碎了：每块小碎片各自作为刚体跟着自己锚点的黏土走（按进馅里、粘在表面，不飞出也不掉落）。 */
+  const WAX_SEG = { t: 0.03, sink: 0.015, rings: 3, seg: 0.08 };
   const WG = 12, WK = 32;
   const waxSeed = new Float32Array(WAX.max * 3);
   const waxSt = new Uint8Array(WAX.max * 4);       // 0 完好 / 128 板裂 / 255 碎成小片
@@ -666,12 +666,6 @@
   const shardDev = new Float32Array(WAX.max), shardPrev = new Float32Array(WAX.max);
   let waxReady = false, grind = 0, near1 = 0, near2 = 0;
 
-  // 碎片脱落后的自由刚体状态：0 连在壳上 / 1 飞出中 / 2 落在桌面静止
-  const shardMode = new Uint8Array(WAX.max);
-  const sPos = new Float32Array(WAX.max * 3), sVel = new Float32Array(WAX.max * 3);
-  const sQuat = new Float32Array(WAX.max * 4), sAng = new Float32Array(WAX.max * 3);
-  const S_GROUND = 0.035, G_FALL = 8.5;
-  for (let s = 0; s < WAX.max; s += 1) sQuat[s * 4 + 3] = 1;
 
   function waxCellOf(x, y, z) {
     const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
@@ -731,7 +725,7 @@
       const p = rdir(), x = p[0], y = p[1], z = p[2];
       let dens = 0;
       for (const l of lobes) dens += Math.max(0, x * l[0] + y * l[1] + z * l[2]) ** 2;
-      const minAng = 0.062 + 0.17 * Math.min(1, dens * 0.7) * (0.5 + rnd());
+      const minAng = 0.055 + 0.155 * Math.min(1, dens * 0.7) * (0.5 + rnd());
       const c = Math.cos(minAng);
       let ok = true;
       for (let k = 0; k < WAX.n && ok; k += 1) {
@@ -769,8 +763,8 @@
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vEdge;\nvarying float vDmg;')
       .replace('#include <map_fragment>', [
-        'float crack = (1.0 - smoothstep(0.0, 0.1, vEdge)) * smoothstep(0.1, 0.75, vDmg);',
-        'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.19, 0.14, 0.12), crack * 0.82);',
+        'float crack = (1.0 - smoothstep(0.0, 0.1, vEdge)) * smoothstep(0.08, 0.6, vDmg);',
+        'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.17, 0.15), crack * 0.6);',
         'diffuseColor.rgb *= mix(1.0, 0.9, smoothstep(0.55, 1.1, vDmg));',
       ].join('\n'));
   };
@@ -788,10 +782,19 @@
     const lists = Array.from({ length: WAX.n }, () => []);
     for (let i = 0; i < N; i += 1) lists[vertShard[i]].push(i);
 
-    // 这两块碎片底下的黏土顶点里，找方向上最近的那个
+    // 这两块碎片底下的黏土顶点里，找方向上最近的那个（碎片很小时可能一个黏土顶点都没有，兜底搜全部）
     const nearClay = (x, y, z, a, b) => {
       let best = -2, bi = 0;
       const group = a === b ? [lists[a]] : [lists[a], lists[b]];
+      let total = 0;
+      for (const list of group) total += list.length;
+      if (total === 0) {
+        for (let i = 0; i < N; i += 1) {
+          const d = x * dirs[i * 3] + y * dirs[i * 3 + 1] + z * dirs[i * 3 + 2];
+          if (d > best) { best = d; bi = i; }
+        }
+        return bi;
+      }
       for (const list of group) {
         for (const i of list) {
           const d = x * dirs[i * 3] + y * dirs[i * 3 + 1] + z * dirs[i * 3 + 2];
@@ -938,220 +941,82 @@
     };
   }
 
-  const _rotP = [0, 0, 0], _rotN = [0, 0, 0];
-  // 把向量按四元数 (qx,qy,qz,qw) 旋转，结果写进 out
-  function rotByQuat(qx, qy, qz, qw, vx, vy, vz, out) {
-    const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
-    out[0] = vx + qw * tx + (qy * tz - qz * ty);
-    out[1] = vy + qw * ty + (qz * tx - qx * tz);
-    out[2] = vz + qw * tz + (qx * ty - qy * tx);
-  }
-
   function shellUpdate() {
-    const rest = SD.rest, nrest = SD.nrest, nsurf = SD.nsurf, bind = SD.bind, range = SD.range, anchor = SD.anchor, rel = SD.rel;
+    const rest = SD.rest, bind = SD.bind, range = SD.range, anchor = SD.anchor, centerRel = SD.centerRel;
     const P = shell.geometry.attributes.position.array;
     const NO = shell.geometry.attributes.normal.array;
     const DMG = shell.geometry.attributes.aDmg.array;
-    // 每块大板的累加器：数量、静止位置、当前位置、静止法线、当前法线（各 3 个分量）
-    const PL = shellUpdate.pl || (shellUpdate.pl = new Float32Array(WAX.plates * 13));
+    // 每块大板的累加器：数量、锚点静止位置、锚点当前位置、锚点当前法线（各 3 个分量）
+    const PL = shellUpdate.pl || (shellUpdate.pl = new Float32Array(WAX.plates * 10));
     PL.fill(0);
     for (let s = 0; s < WAX.n; s += 1) {
       if (waxSt[s * 4] !== 128) continue;
-      const a = anchor[s] * 3, o = shardPlate[s] * 13;
+      const an = anchor[s] * 3, o = shardPlate[s] * 10;
       PL[o] += 1;
       for (let k = 0; k < 3; k += 1) {
-        PL[o + 1 + k] += home[a + k];
-        PL[o + 4 + k] += pos[a + k];
-        PL[o + 7 + k] += restN[a + k];
-        PL[o + 10 + k] += nrm[a + k];
+        PL[o + 1 + k] += home[an + k];
+        PL[o + 4 + k] += pos[an + k];
+        PL[o + 7 + k] += nrm[an + k];
       }
     }
 
     for (let s = 0; s < WAX.n; s += 1) {
       const st = waxSt[s * 4], i0 = range[s * 2], i1 = range[s * 2 + 1];
 
-      if (st === 255) {
-        // 脱落的小碎片：自由刚体（位置 sPos + 四元数旋转局部坐标）
-        const cx = sPos[s * 3], cy = sPos[s * 3 + 1], cz = sPos[s * 3 + 2];
-        const qx = sQuat[s * 4], qy = sQuat[s * 4 + 1], qz = sQuat[s * 4 + 2], qw = sQuat[s * 4 + 3];
-        for (let i = i0; i < i1; i += 1) {
-          const o = i * 3;
-          rotByQuat(qx, qy, qz, qw, rel[o], rel[o + 1], rel[o + 2], _rotP);
-          P[o] = cx + _rotP[0]; P[o + 1] = cy + _rotP[1]; P[o + 2] = cz + _rotP[2];
-          rotByQuat(qx, qy, qz, qw, nrest[o], nrest[o + 1], nrest[o + 2], _rotN);
-          NO[o] = _rotN[0]; NO[o + 1] = _rotN[1]; NO[o + 2] = _rotN[2];
-          DMG[i] = 0.75;
-        }
-        continue;
-      }
-
       if (st === 0) {
-        // 完好：每个顶点跟着正下方的黏土顶点；底下黏土越接近开裂阈值，碎边上的细裂纹越明显
-        const dmg = Math.min(1, shardDev[s] / WAX.crackAt);
+        // 完好：每个顶点跟着正下方的黏土顶点、法线也用黏土的变形法线（坑的明暗和黏土连续一致）；
+        // 底下黏土越接近开裂阈值，碎边上的细裂纹越明显
+        const dmg = Math.max(0, Math.min(1, (shardDev[s] / WAX.crackAt - 0.52) / 0.48));
         for (let i = i0; i < i1; i += 1) {
           const b = bind[i] * 3, o = i * 3;
           P[o] = pos[b] + rest[o] - home[b];
           P[o + 1] = pos[b + 1] + rest[o + 1] - home[b + 1];
           P[o + 2] = pos[b + 2] + rest[o + 2] - home[b + 2];
-          NO[o] = nsurf[o]; NO[o + 1] = nsurf[o + 1]; NO[o + 2] = nsurf[o + 2];
+          NO[o] = nrm[b]; NO[o + 1] = nrm[b + 1]; NO[o + 2] = nrm[b + 2];
           DMG[i] = dmg;
         }
         continue;
       }
 
-      // 裂开：整块大板作为一个刚体，跟着大板中心的黏土平移，并按法线的变化倾斜
-      const po = shardPlate[s] * 13, c = 1 / PL[po];
-      const hx = PL[po + 1] * c, hy = PL[po + 2] * c, hz = PL[po + 3] * c;
-      const px = PL[po + 4] * c, py = PL[po + 5] * c, pz = PL[po + 6] * c;
-      let l = 1 / (Math.hypot(PL[po + 7], PL[po + 8], PL[po + 9]) || 1);
-      const ax = PL[po + 7] * l, ay = PL[po + 8] * l, az = PL[po + 9] * l;
-      l = 1 / (Math.hypot(PL[po + 10], PL[po + 11], PL[po + 12]) || 1);
-      const bx = PL[po + 10] * l, by = PL[po + 11] * l, bz = PL[po + 12] * l;
-      // 转轴 = 旧法线 × 新法线，用罗德里格斯公式转位置和法线
-      let kx = ay * bz - az * by, ky = az * bx - ax * bz, kz = ax * by - ay * bx;
-      const sn = Math.hypot(kx, ky, kz), cs = ax * bx + ay * by + az * bz;
-      if (sn > 1e-6) { kx /= sn; ky /= sn; kz /= sn; }
+      // 裂了 / 碎了：蜡片仍然贴在黏土表面、跟着黏土一起变形（不飞出也不掉落）。
+      // 每片朝自己的中心在切平面内缩一点、沿法线抬起一点点：相邻蜡片间就裂开一条细缝、透出下面的粉色馅，
+      // 而法线和黏土共用 → 整层壳的明暗还是连续的，只在裂缝处断开（和真实脆皮裂开一致）。
+      // 128：同一块大板一起缩（大裂缝）；255：每片按自己的锚点缩（细碎马赛克）。
+      let px, py, pz, scale, lift;
+      const crx = centerRel[s * 3], cry = centerRel[s * 3 + 1], crz = centerRel[s * 3 + 2];
+      if (st === 255) {
+        const an = anchor[s] * 3;
+        px = pos[an] + crx; py = pos[an + 1] + cry; pz = pos[an + 2] + crz;
+        scale = 0.84; lift = -0.006;
+      } else {
+        const po = shardPlate[s] * 10, c = 1 / PL[po], an = anchor[s] * 3;
+        px = PL[po + 4] * c + crx + home[an] - PL[po + 1] * c;
+        py = PL[po + 5] * c + cry + home[an + 1] - PL[po + 2] * c;
+        pz = PL[po + 6] * c + crz + home[an + 2] - PL[po + 3] * c;
+        scale = 0.94; lift = -0.002;
+      }
+      const dmg = st === 255 ? 0.55 : 0.4;
+      const shrink = 1 - scale;
       for (let i = i0; i < i1; i += 1) {
-        const o = i * 3;
-        for (let pass = 0; pass < 2; pass += 1) {
-          const vx = pass ? nrest[o] : rest[o] - hx;
-          const vy = pass ? nrest[o + 1] : rest[o + 1] - hy;
-          const vz = pass ? nrest[o + 2] : rest[o + 2] - hz;
-          const kd = (kx * vx + ky * vy + kz * vz) * (1 - cs);
-          const rx = vx * cs + (ky * vz - kz * vy) * sn + kx * kd;
-          const ry = vy * cs + (kz * vx - kx * vz) * sn + ky * kd;
-          const rz = vz * cs + (kx * vy - ky * vx) * sn + kz * kd;
-          if (pass) { NO[o] = rx; NO[o + 1] = ry; NO[o + 2] = rz; }
-          else { P[o] = px + rx; P[o + 1] = py + ry; P[o + 2] = pz + rz; }
-        }
-        DMG[i] = 0.5;
+        const b = bind[i] * 3, o = i * 3;
+        const bx = pos[b] + rest[o] - home[b];
+        const by = pos[b + 1] + rest[o + 1] - home[b + 1];
+        const bz = pos[b + 2] + rest[o + 2] - home[b + 2];
+        // 按每个顶点自己脚下的黏土法线拆成切向 / 法向：只把切向朝碎片中心收一点（裂开缝隙），
+        // 法向保持不动再微微抬起——这样在任何弯曲的地方蜡片都贴在黏土上方，不会陷进馅里被顶穿
+        const bnx = nrm[b], bny = nrm[b + 1], bnz = nrm[b + 2];
+        const dvx = bx - px, dvy = by - py, dvz = bz - pz;
+        const dn = dvx * bnx + dvy * bny + dvz * bnz;
+        P[o] = bx - shrink * (dvx - bnx * dn) + bnx * lift;
+        P[o + 1] = by - shrink * (dvy - bny * dn) + bny * lift;
+        P[o + 2] = bz - shrink * (dvz - bnz * dn) + bnz * lift;
+        NO[o] = bnx; NO[o + 1] = bny; NO[o + 2] = bnz;
+        DMG[i] = dmg;
       }
     }
     shell.geometry.attributes.position.needsUpdate = true;
     shell.geometry.attributes.normal.needsUpdate = true;
     shell.geometry.attributes.aDmg.needsUpdate = true;
-  }
-
-  // 碎片刚碎掉的那一下：从当前姿态脱手变成自由刚体——沿自身朝外方向飞出去、带一点上抛和自转
-  function detachShard(s, PL) {
-    let hx, hy, hz, px, py, pz, ax, ay, az, bx, by, bz;
-    const po = shardPlate[s] * 13;
-    if (PL && PL[po] > 0) {
-      const c = 1 / PL[po];
-      hx = PL[po + 1] * c; hy = PL[po + 2] * c; hz = PL[po + 3] * c;
-      px = PL[po + 4] * c; py = PL[po + 5] * c; pz = PL[po + 6] * c;
-      let l = 1 / (Math.hypot(PL[po + 7], PL[po + 8], PL[po + 9]) || 1);
-      ax = PL[po + 7] * l; ay = PL[po + 8] * l; az = PL[po + 9] * l;
-      l = 1 / (Math.hypot(PL[po + 10], PL[po + 11], PL[po + 12]) || 1);
-      bx = PL[po + 10] * l; by = PL[po + 11] * l; bz = PL[po + 12] * l;
-    } else {
-      const a = SD.anchor[s] * 3;
-      hx = home[a]; hy = home[a + 1]; hz = home[a + 2];
-      px = pos[a]; py = pos[a + 1]; pz = pos[a + 2];
-      ax = restN[a]; ay = restN[a + 1]; az = restN[a + 2];
-      bx = nrm[a]; by = nrm[a + 1]; bz = nrm[a + 2];
-    }
-    // 旧法线 a → 新法线 b 的旋转（四元数）
-    let kx = ay * bz - az * by, ky = az * bx - ax * bz, kz = ax * by - ay * bx;
-    const sn = Math.hypot(kx, ky, kz), cs = Math.max(-1, Math.min(1, ax * bx + ay * by + az * bz));
-    let qx = 0, qy = 0, qz = 0, qw = 1;
-    if (sn > 1e-6) {
-      kx /= sn; ky /= sn; kz /= sn;
-      const half = Math.acos(cs) / 2, sh = Math.sin(half);
-      qx = kx * sh; qy = ky * sh; qz = kz * sh; qw = Math.cos(half);
-    }
-    // 当前世界中心：C0 = p + R * (delta + centerRel)，delta = 锚点静止位置 - 刚体参考点
-    const ah = SD.anchor[s] * 3;
-    const dx = home[ah] - hx + SD.centerRel[s * 3];
-    const dy = home[ah + 1] - hy + SD.centerRel[s * 3 + 1];
-    const dz = home[ah + 2] - hz + SD.centerRel[s * 3 + 2];
-    rotByQuat(qx, qy, qz, qw, dx, dy, dz, _rotP);
-    sPos[s * 3] = px + _rotP[0];
-    sPos[s * 3 + 1] = py + _rotP[1];
-    sPos[s * 3 + 2] = pz + _rotP[2];
-    sQuat[s * 4] = qx; sQuat[s * 4 + 1] = qy; sQuat[s * 4 + 2] = qz; sQuat[s * 4 + 3] = qw;
-    // 初速度：沿碎片自身朝外方向飞出去 + 上抛 + 切向/随机扰动
-    const rx = waxSeed[s * 3], rz = waxSeed[s * 3 + 2];
-    const out = 0.15 + Math.random() * 0.55, up = 0.3 + Math.random() * 0.85;
-    const tang = (Math.random() - 0.5) * 0.7;
-    sVel[s * 3] = rx * out - rz * tang;
-    sVel[s * 3 + 1] = up;
-    sVel[s * 3 + 2] = rz * out + rx * tang;
-    // 自转：随机轴、每秒 3~9 弧度
-    let wx = Math.random() * 2 - 1, wy = Math.random() * 2 - 1, wz = Math.random() * 2 - 1;
-    const wm = Math.hypot(wx, wy, wz) || 1, wl = 3 + Math.random() * 6;
-    sAng[s * 3] = wx / wm * wl;
-    sAng[s * 3 + 1] = wy / wm * wl; sAng[s * 3 + 2] = wz / wm * wl;
-    shardMode[s] = 1;
-  }
-
-  // 落地后把碎片放平：自身朝外方向转到 +Y，再转一个随机偏航角，像蜡片平躺在桌上
-  function layFlat(s) {
-    const ax = waxSeed[s * 3], ay = waxSeed[s * 3 + 1], az = waxSeed[s * 3 + 2];
-    const cy = Math.max(-1, Math.min(1, ay));
-    let qx = 0, qy = 0, qz = 0, qw = 1;
-    if (cy < 0.9999) {
-      const l = Math.hypot(ax, az);
-      if (l > 1e-4) {
-        const half = Math.acos(cy) / 2, sh = Math.sin(half) / l;
-        qx = -az * sh; qy = 0; qz = ax * sh; qw = Math.cos(half);
-      } else { qx = 1; qy = 0; qz = 0; qw = 0; }   // 朝下：绕 X 轴翻 180°
-    }
-    const hy = Math.random() * Math.PI, yw = Math.cos(hy), yy = Math.sin(hy);
-    sQuat[s * 4] = yw * qx + yy * qz;
-    sQuat[s * 4 + 1] = yw * qy + yy * qw;
-    sQuat[s * 4 + 2] = yw * qz - yy * qx;
-    sQuat[s * 4 + 3] = yw * qw - yy * qy;
-  }
-
-  // 自由碎片的积分：重力、空气阻力、自转、落到桌面弹一下再停住
-  function stepShards(dt) {
-    const drag = Math.exp(-0.9 * dt);
-    for (let s = 0; s < WAX.n; s += 1) {
-      if (shardMode[s] !== 1) continue;
-      const o = s * 3;
-      sVel[o + 1] -= G_FALL * dt;
-      sVel[o] *= drag; sVel[o + 2] *= drag;
-      sPos[o] += sVel[o] * dt; sPos[o + 1] += sVel[o + 1] * dt; sPos[o + 2] += sVel[o + 2] * dt;
-      // 角速度 → 四元数增量（dq * q）
-      const wx = sAng[o], wy = sAng[o + 1], wz = sAng[o + 2];
-      const w = Math.hypot(wx, wy, wz);
-      if (w > 1e-4) {
-        const h = w * dt * 0.5, sn = Math.sin(h) / w, cs = Math.cos(h);
-        const dqx = wx * sn, dqy = wy * sn, dqz = wz * sn;
-        const qx = sQuat[s * 4], qy = sQuat[s * 4 + 1], qz = sQuat[s * 4 + 2], qw = sQuat[s * 4 + 3];
-        let nx = cs * qx + dqx * qw + dqy * qz - dqz * qy;
-        let ny = cs * qy - dqx * qz + dqy * qw + dqz * qx;
-        let nz = cs * qz + dqx * qy - dqy * qx + dqz * qw;
-        let nw = cs * qw - dqx * qx - dqy * qy - dqz * qz;
-        const nl = 1 / (Math.hypot(nx, ny, nz, nw) || 1);
-        sQuat[s * 4] = nx * nl; sQuat[s * 4 + 1] = ny * nl; sQuat[s * 4 + 2] = nz * nl; sQuat[s * 4 + 3] = nw * nl;
-      }
-      // 桌面碰撞
-      if (sPos[o + 1] < S_GROUND) {
-        sPos[o + 1] = S_GROUND;
-        if (sVel[o + 1] < -0.5) {
-          sVel[o + 1] = -sVel[o + 1] * 0.24; sVel[o] *= 0.55; sVel[o + 2] *= 0.55;
-          sAng[o] *= 0.5; sAng[o + 1] *= 0.5; sAng[o + 2] *= 0.5;
-        } else {
-          sVel[o + 1] = 0; sVel[o] *= 0.72; sVel[o + 2] *= 0.72;
-          sAng[o] *= 0.72; sAng[o + 1] *= 0.72; sAng[o + 2] *= 0.72;
-        }
-        if (sVel[o] * sVel[o] + sVel[o + 1] * sVel[o + 1] + sVel[o + 2] * sVel[o + 2] < 0.004) {
-          sVel[o] = 0; sVel[o + 1] = 0; sVel[o + 2] = 0;
-          sAng[o] = 0; sAng[o + 1] = 0; sAng[o + 2] = 0;
-          shardMode[s] = 2;
-          layFlat(s);
-        }
-      }
-      // 飞太远就停在原地，别飘出画面
-      if (sPos[o] * sPos[o] + sPos[o + 2] * sPos[o + 2] > 12) {
-        sVel[o] = 0; sVel[o + 1] = 0; sVel[o + 2] = 0;
-        sAng[o] = 0; sAng[o + 1] = 0; sAng[o + 2] = 0;
-        shardMode[s] = 2;
-        layFlat(s);
-      }
-    }
   }
 
   function waxReset() {
@@ -1160,9 +1025,6 @@
     waxSt.fill(0);
     shardPrev.fill(0);
     shardDev.fill(0);
-    shardMode.fill(0);
-    sVel.fill(0); sAng.fill(0); sPos.fill(0);
-    for (let s = 0; s < WAX.max; s += 1) { sQuat[s * 4] = 0; sQuat[s * 4 + 1] = 0; sQuat[s * 4 + 2] = 0; sQuat[s * 4 + 3] = 1; }
     grind = 0;
     shellUpdate();
   }
@@ -1195,26 +1057,6 @@
     for (let s = 0; s < WAX.n; s += 1) {
       if (waxSt[s * 4] === 0 && plateHit[shardPlate[s]] && shardDev[s] > WAX.crackAt * 0.45) { waxSt[s * 4] = 128; cracked += 1; }
     }
-
-    // 大板当前的刚体位姿（给这一帧刚碎掉的碎片当脱落起点）
-    const PLf = waxUpdate.pl || (waxUpdate.pl = new Float32Array(WAX.plates * 13));
-    PLf.fill(0);
-    for (let s = 0; s < WAX.n; s += 1) {
-      if (waxSt[s * 4] !== 128) continue;
-      const a = SD.anchor[s] * 3, o = shardPlate[s] * 13;
-      PLf[o] += 1;
-      for (let k = 0; k < 3; k += 1) {
-        PLf[o + 1 + k] += home[a + k];
-        PLf[o + 4 + k] += pos[a + k];
-        PLf[o + 7 + k] += restN[a + k];
-        PLf[o + 10 + k] += nrm[a + k];
-      }
-    }
-    // 新碎成小片的碎片：从壳上脱落，变成自由刚体
-    for (let s = 0; s < WAX.n; s += 1) {
-      if (waxSt[s * 4] === 255 && shardMode[s] === 0) detachShard(s, PLf);
-    }
-    stepShards(dt);
 
     const isDown = fingers.length > 0;   // 只有手指按着的时候才出声
     if (cracked || shattered) { if (isDown) sfx.crack(cracked + shattered, shattered > 0); }
@@ -1509,7 +1351,6 @@
   // 给自动化测试留的把手（不影响页面行为）
   window.__crisp = {
     N: N, WAX: WAX, fingers: fingers, pos: pos, q: q, waxSt: waxSt, shell: shell, clay: clay,
-    shardMode: shardMode, sPos: sPos, sVel: sVel,
     camera: camera, view: view, sfx: sfx, advance: advance, resetToy: resetToy,
     get activity() { return activity; },
     get cracks() { return sfx.cracks; },
