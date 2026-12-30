@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="zh-CN">
+<head><meta charset="utf-8"/><title>xml test</title>
+<style>/*<![CDATA[*/ body > p { color: rgb(200, 0, 0); } /*]]>*/</style>
+</head>
+<body>
+<p id="msg">before</p>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M4 12h16"/></svg>
+<script>//<![CDATA[
+var c = document.createElement('canvas');
+c.width = 8; c.height = 8;
+var g = c.getContext('2d');
+g.fillStyle = 'rgba(255,0,0,1)'; g.fillRect(0, 0, 8, 8);
+var px = g.getImageData(0, 0, 1, 1).data;
+document.getElementById('msg').textContent = 'ok ctx2d=' + (px[0] === 255) + ' svg=' + (document.querySelector('svg').namespaceURI);
+//]]></script>
+</body>
+</html>
