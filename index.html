@@ -565,13 +565,15 @@
   rimLight.position.set(3, 2, -3);
   scene.add(rimLight);
 
-  const plate = new THREE.Mesh(
-    new THREE.CylinderGeometry(2.3, 2.36, 0.1, 96),
-    new THREE.MeshPhysicalMaterial({ color: 0xfdf3ff, roughness: 0.55, clearcoat: 0.4, clearcoatRoughness: 0.4 }),
+  // 不要底座圆盘：只留一块「只接阴影、本身完全透明」的平面，让捏捏脚下仍有一圈柔和投影
+  const shadowCatcher = new THREE.Mesh(
+    new THREE.PlaneGeometry(9, 9),
+    new THREE.ShadowMaterial({ opacity: 0.16 }),
   );
-  plate.position.y = -0.05;
-  plate.receiveShadow = true;
-  scene.add(plate);
+  shadowCatcher.rotation.x = -Math.PI / 2;
+  shadowCatcher.position.y = 0;
+  shadowCatcher.receiveShadow = true;
+  scene.add(shadowCatcher);
 
   /* ─── 黏土芯：粉色的软黏土，球面投影的颗粒贴图 + 按压处透出暗粉 ─── */
   function makeClayTexture() {
