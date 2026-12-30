@@ -232,9 +232,9 @@
   // 黏土手感：形状匹配 + 塑性形变 + 固定在托盘中心（按下去别处鼓起来，松手不回弹）
   const CLAY_FEEL = { kShape: 320, damp: 60, vol: 0.2, spread: 0.2, plastic: 12, yield: 0.035, cap: 0.6, gravity: 2, fixed: true };
   // 手势：单指沿表面法线往里戳，按得越久陷得越深（指尖做大一点，像拇指按出来的宽软坑，不是针扎）
-  const POKE = { r: 0.46, maxDepth: 0.34, floor: 0.08, rate: 6 };
+  const POKE = { r: 0.46, maxDepth: 0.26, floor: 0.08, rate: 6 };
   // 蜡壳：Voronoi 碎片总数 / 大板数 / 裂纹与碎裂阈值（底下黏土变形量）
-  const WAX = { n: 0, max: 380, plates: 36, crackAt: 0.045, shatterAt: 0.09 };
+  const WAX = { n: 0, max: 520, plates: 40, crackAt: 0.03, shatterAt: 0.055 };
 
   /* ═════════════ 2. 外形与软体网格 ═════════════ */
   function icosphere(level) {
@@ -731,7 +731,7 @@
       const p = rdir(), x = p[0], y = p[1], z = p[2];
       let dens = 0;
       for (const l of lobes) dens += Math.max(0, x * l[0] + y * l[1] + z * l[2]) ** 2;
-      const minAng = 0.055 + 0.155 * Math.min(1, dens * 0.7) * (0.5 + rnd());
+      const minAng = 0.045 + 0.13 * Math.min(1, dens * 0.7) * (0.5 + rnd());
       const c = Math.cos(minAng);
       let ok = true;
       for (let k = 0; k < WAX.n && ok; k += 1) {
@@ -770,7 +770,7 @@
       .replace('#include <common>', '#include <common>\nvarying float vEdge;\nvarying float vDmg;')
       .replace('#include <map_fragment>', [
         'float crack = (1.0 - smoothstep(0.0, 0.1, vEdge)) * smoothstep(0.08, 0.6, vDmg);',
-        'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.17, 0.15), crack * 0.6);',
+        'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.22, 0.30), crack * 0.85);',
         'diffuseColor.rgb *= mix(1.0, 0.9, smoothstep(0.55, 1.1, vDmg));',
       ].join('\n'));
   };
@@ -948,7 +948,7 @@
   }
 
   function shellUpdate() {
-    const rest = SD.rest, bind = SD.bind, range = SD.range, anchor = SD.anchor, centerRel = SD.centerRel;
+    const rest = SD.rest, nrest = SD.nrest, bind = SD.bind, range = SD.range, anchor = SD.anchor;
     const P = shell.geometry.attributes.position.array;
     const NO = shell.geometry.attributes.normal.array;
     const DMG = shell.geometry.attributes.aDmg.array;
@@ -984,39 +984,63 @@
         continue;
       }
 
-      // 裂了 / 碎了：蜡片仍然贴在黏土表面、跟着黏土一起变形（不飞出也不掉落）。
-      // 每片朝自己的中心在切平面内缩一点、沿法线抬起一点点：相邻蜡片间就裂开一条细缝、透出下面的粉色馅，
-      // 而法线和黏土共用 → 整层壳的明暗还是连续的，只在裂缝处断开（和真实脆皮裂开一致）。
-      // 128：同一块大板一起缩（大裂缝）；255：每片按自己的锚点缩（细碎马赛克）。
-      let px, py, pz, scale, lift;
-      const crx = centerRel[s * 3], cry = centerRel[s * 3 + 1], crz = centerRel[s * 3 + 2];
       if (st === 255) {
+        // 碎成小片：每一片是硬的小薄片——作为刚体跟着底下黏土走，按落脚处法线的变化整体倾斜
+        // （倾角最多约 40°），再沿法线抬起一点点离馅高度。小片是平的、不会跟着馅弯曲：
+        // 在凹下去的坑里边角会自然翘起，在鼓起来的地方边角会陷进馅里——不是贴画。
         const an = anchor[s] * 3;
-        px = pos[an] + crx; py = pos[an + 1] + cry; pz = pos[an + 2] + crz;
-        scale = 0.84; lift = -0.006;
-      } else {
-        const po = shardPlate[s] * 10, c = 1 / PL[po], an = anchor[s] * 3;
-        px = PL[po + 4] * c + crx + home[an] - PL[po + 1] * c;
-        py = PL[po + 5] * c + cry + home[an + 1] - PL[po + 2] * c;
-        pz = PL[po + 6] * c + crz + home[an + 2] - PL[po + 3] * c;
-        scale = 0.94; lift = -0.002;
+        const n0x = restN[an], n0y = restN[an + 1], n0z = restN[an + 2];
+        const n1x = nrm[an], n1y = nrm[an + 1], n1z = nrm[an + 2];
+        let kx = n0y * n1z - n0z * n1y, ky = n0z * n1x - n0x * n1z, kz = n0x * n1y - n0y * n1x;
+        const sn = Math.hypot(kx, ky, kz);
+        let ca = n0x * n1x + n0y * n1y + n0z * n1z;
+        if (ca < 0.8) ca = 0.8;                   // 倾角最多约 37°，避免被捏得很陡的地方翻过去
+        if (sn > 1e-6) { kx /= sn; ky /= sn; kz /= sn; } else { kx = 0; ky = 0; kz = 0; }
+        const sa = Math.sqrt(Math.max(0, 1 - ca * ca));
+        const hx = home[an], hy = home[an + 1], hz = home[an + 2];
+        const clear = 0.002 + 0.008 * ((s * 0.6180339887) % 1);   // 每片离馅的高度略有差别
+        const px = pos[an] + n1x * clear, py = pos[an + 1] + n1y * clear, pz = pos[an + 2] + n1z * clear;
+        const dmg = 0.32;
+        for (let i = i0; i < i1; i += 1) {
+          const o = i * 3;
+          // 位置：绕「静止法线 → 当前法线」的转轴做罗德里格斯旋转
+          let vx = rest[o] - hx, vy = rest[o + 1] - hy, vz = rest[o + 2] - hz;
+          let kd = (kx * vx + ky * vy + kz * vz) * (1 - ca);
+          P[o] = px + vx * ca + (ky * vz - kz * vy) * sa + kx * kd;
+          P[o + 1] = py + vy * ca + (kz * vx - kx * vz) * sa + ky * kd;
+          P[o + 2] = pz + vz * ca + (kx * vy - ky * vx) * sa + kz * kd;
+          // 法线同样旋转（含侧壁的横向法线，所以断面/翘边有明暗）
+          vx = nrest[o]; vy = nrest[o + 1]; vz = nrest[o + 2];
+          kd = (kx * vx + ky * vy + kz * vz) * (1 - ca);
+          NO[o] = vx * ca + (ky * vz - kz * vy) * sa + kx * kd;
+          NO[o + 1] = vy * ca + (kz * vx - kx * vz) * sa + ky * kd;
+          NO[o + 2] = vz * ca + (kx * vy - ky * vx) * sa + kz * kd;
+          DMG[i] = dmg;
+        }
+        continue;
       }
-      const dmg = st === 255 ? 0.55 : 0.4;
-      const shrink = 1 - scale;
+
+      // 裂开（大板）：还基本贴在馅上，只按脚下的切平面朝大板中心缩一点、微微抬起，
+      // 相邻大板之间裂开一道缝、露出粉色馅；法线仍用黏土的，明暗连续。
+      const po = shardPlate[s] * 10, c = 1 / PL[po], an = anchor[s] * 3;
+      const px = PL[po + 4] * c + (home[an] - PL[po + 1] * c);
+      const py = PL[po + 5] * c + (home[an + 1] - PL[po + 2] * c);
+      const pz = PL[po + 6] * c + (home[an + 2] - PL[po + 3] * c);
+      const l = 1 / (Math.hypot(PL[po + 7], PL[po + 8], PL[po + 9]) || 1);
+      const nx = PL[po + 7] * l, ny = PL[po + 8] * l, nz = PL[po + 9] * l;
+      const shrink = 0.13, lift = 0.002;
+      const dmg = 0.5;
       for (let i = i0; i < i1; i += 1) {
         const b = bind[i] * 3, o = i * 3;
         const bx = pos[b] + rest[o] - home[b];
         const by = pos[b + 1] + rest[o + 1] - home[b + 1];
         const bz = pos[b + 2] + rest[o + 2] - home[b + 2];
-        // 按每个顶点自己脚下的黏土法线拆成切向 / 法向：只把切向朝碎片中心收一点（裂开缝隙），
-        // 法向保持不动再微微抬起——这样在任何弯曲的地方蜡片都贴在黏土上方，不会陷进馅里被顶穿
-        const bnx = nrm[b], bny = nrm[b + 1], bnz = nrm[b + 2];
         const dvx = bx - px, dvy = by - py, dvz = bz - pz;
-        const dn = dvx * bnx + dvy * bny + dvz * bnz;
-        P[o] = bx - shrink * (dvx - bnx * dn) + bnx * lift;
-        P[o + 1] = by - shrink * (dvy - bny * dn) + bny * lift;
-        P[o + 2] = bz - shrink * (dvz - bnz * dn) + bnz * lift;
-        NO[o] = bnx; NO[o + 1] = bny; NO[o + 2] = bnz;
+        const dn = dvx * nx + dvy * ny + dvz * nz;
+        P[o] = bx - shrink * (dvx - nx * dn) + nx * lift;
+        P[o + 1] = by - shrink * (dvy - ny * dn) + ny * lift;
+        P[o + 2] = bz - shrink * (dvz - nz * dn) + nz * lift;
+        NO[o] = nrm[b]; NO[o + 1] = nrm[b + 1]; NO[o + 2] = nrm[b + 2];
         DMG[i] = dmg;
       }
     }
